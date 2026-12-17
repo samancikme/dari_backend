@@ -7,6 +7,7 @@ const https = require('https');
 const fs = require('fs');
 
 const config = require('./config');
+const { connectDatabase } = require('./db');
 const apiRoutes = require('./routes/api');
 const vitoRoutes = require('./routes/vito');
 const authRoutes = require('./routes/auth');
@@ -89,18 +90,13 @@ let server;
 
 async function startServer() {
   if (process.env.NODE_ENV !== 'test') {
-    if (config.mongodbUri && config.mongodbUri !== 'memory' && config.mongodbUri.startsWith('mongodb')) {
-      try {
-        await mongoose.connect(config.mongodbUri, {
-          serverSelectionTimeoutMS: 5000
-        });
-        console.log(`[Database] Connected successfully to MongoDB`);
-      } catch (err) {
-        console.warn(`[Database] Warning: MongoDB connection failed (${err.message}). Resilient In-Memory Mode Active.`);
-      }
-    } else {
-      console.log(`[Database] High-Speed In-Memory Mode Active`);
-    }
+    // In production MONGODB_URI must be set explicitly (no localhost default) and
+    // a failed connection exits the process instead of falling back to memory.
+    const isProduction = process.env.NODE_ENV === 'production';
+    await connectDatabase({
+      uri: isProduction ? process.env.MONGODB_URI : config.mongodbUri,
+      isProduction
+    });
 
     const useHttps = process.env.USE_HTTPS === 'true';
     const certPath = path.join(__dirname, 'certs', 'server.crt');

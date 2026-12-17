@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const Slot = require('../models/Slot');
 const Log = require('../models/Log');
 const Patient = require('../models/Patient');
+const { authenticateToken } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -10,135 +11,78 @@ const memorySlots = {};
 const memoryLogs = {};
 const memoryPatients = {};
 
+const SLOT_COUNT = 14;
+
+// Every slot starts empty. No demo medications: the device rings the motor for
+// each slot that has a name and a time, so seeded fake drugs would trigger it.
+function getEmptySlot(deviceId, slotNumber) {
+  return {
+    deviceId,
+    device_id: deviceId,
+    slotId: slotNumber,
+    slot_number: slotNumber,
+    medName: '',
+    med_name: '',
+    dispenseTime: '',
+    time: '',
+    dosage: '',
+    status: 'empty',
+    lastDispensedAt: null
+  };
+}
+
 function getInitial14Slots(deviceId) {
   const slots = [];
-  let defaultMeds = [];
-
-  if (deviceId === 'ESP32-CUBE-02') {
-    defaultMeds = [
-      { slotId: 1, medName: 'Enalapril 10mg', time: '09:00', status: 'scheduled' },
-      { slotId: 2, medName: 'Amlodipine 5mg', time: '10:00', status: 'dispensed' },
-      { slotId: 3, medName: 'Spironolactone 25mg', time: '14:00', status: 'scheduled' },
-      { slotId: 4, medName: 'Levothyroxine 50mcg', time: '07:00', status: 'dispensed' },
-      { slotId: 5, medName: 'Calcium + D3', time: '18:00', status: 'scheduled' }
-    ];
-  } else if (deviceId === 'ESP32-CUBE-03') {
-    defaultMeds = [
-      { slotId: 1, medName: 'Amoxicillin 500mg', time: '08:00', status: 'dispensed' },
-      { slotId: 2, medName: 'Ibuprofen 400mg', time: '12:00', status: 'scheduled' },
-      { slotId: 3, medName: 'Amoxicillin 500mg', time: '16:00', status: 'scheduled' },
-      { slotId: 4, medName: 'Cetirizine 10mg', time: '21:00', status: 'scheduled' }
-    ];
-  } else {
-    // Default ESP32-CUBE-01
-    defaultMeds = [
-      { slotId: 1, medName: 'Aspirin 100mg', time: '08:00', status: 'scheduled' },
-      { slotId: 2, medName: 'Metformin 500mg', time: '08:30', status: 'scheduled' },
-      { slotId: 3, medName: 'Lisopril 10mg', time: '12:00', status: 'dispensed' },
-      { slotId: 4, medName: 'Vitamin D3', time: '13:00', status: 'scheduled' },
-      { slotId: 5, medName: 'Atorvastatin 20mg', time: '20:00', status: 'scheduled' },
-      { slotId: 6, medName: 'Omeprazole 20mg', time: '21:00', status: 'scheduled' }
-    ];
-  }
-
-  for (let i = 1; i <= 14; i++) {
-    const preset = defaultMeds.find(m => m.slotId === i);
-    const medNameVal = preset ? preset.medName : '';
-    const timeVal = preset ? preset.time : '';
-    const statusVal = preset ? preset.status : 'empty';
-
-    slots.push({
-      deviceId,
-      device_id: deviceId,
-      slotId: i,
-      slot_number: i,
-      medName: medNameVal,
-      med_name: medNameVal,
-      dispenseTime: timeVal,
-      time: timeVal,
-      dosage: preset ? '1 Tabletka' : '',
-      status: statusVal,
-      lastDispensedAt: preset && preset.status === 'dispensed' ? new Date(Date.now() - 3600000) : null
-    });
+  for (let i = 1; i <= SLOT_COUNT; i++) {
+    slots.push(getEmptySlot(deviceId, i));
   }
   return slots;
 }
 
-function getInitialLogs(deviceId) {
-  let entries = [];
-  if (deviceId === 'ESP32-CUBE-02') {
-    entries = [
-      {
-        deviceId,
-        device_id: deviceId,
-        slotId: 2,
-        slot_number: 2,
-        medName: 'Amlodipine 5mg',
-        med_name: 'Amlodipine 5mg',
-        status: 'dispensed',
-        nurseName: 'Hamshira Elena R.',
-        timestamp: new Date(Date.now() - 5400000)
-      },
-      {
-        deviceId,
-        device_id: deviceId,
-        slotId: 4,
-        slot_number: 4,
-        medName: 'Levothyroxine 50mcg',
-        med_name: 'Levothyroxine 50mcg',
-        status: 'dispensed',
-        nurseName: 'Hamshira Elena R.',
-        timestamp: new Date(Date.now() - 10800000)
-      }
-    ];
-  } else if (deviceId === 'ESP32-CUBE-03') {
-    entries = [
-      {
-        deviceId,
-        device_id: deviceId,
-        slotId: 1,
-        slot_number: 1,
-        medName: 'Amoxicillin 500mg',
-        med_name: 'Amoxicillin 500mg',
-        status: 'dispensed',
-        nurseName: 'Hamshira Elena R.',
-        timestamp: new Date(Date.now() - 7200000)
-      }
-    ];
-  } else {
-    entries = [
-      {
-        deviceId,
-        device_id: deviceId,
-        slotId: 3,
-        slot_number: 3,
-        medName: 'Lisopril 10mg',
-        med_name: 'Lisopril 10mg',
-        status: 'dispensed',
-        nurseName: 'Hamshira Elena R.',
-        timestamp: new Date(Date.now() - 3600000)
-      }
-    ];
-  }
-
-  return entries.map(entry => ({
-    _id: new mongoose.Types.ObjectId().toString(),
-    ...entry
-  }));
+// No demo log entries either.
+function getInitialLogs() {
+  return [];
 }
+
+// Limits keep GET /slots (which repeats every slot in `slots` and `data`) well under 32 KB.
+const MAX_MED_NAME_LENGTH = 64;
+const MAX_DOSAGE_LENGTH = 32;
+const MAX_STATUS_LENGTH = 16;
+const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+const PHONE_PATTERN = /^\+[1-9]\d{7,14}$/;
+const PHONE_MESSAGE = "phone +998901234567 ko'rinishida bo'lsin";
+
+const PATIENT_FIELD_LIMITS = { patientName: 100, room: 50, condition: 200, notes: 500 };
 
 router.get('/slots/:deviceId', async (req, res) => {
   const { deviceId } = req.params;
 
   try {
     if (mongoose.connection.readyState === 1) {
-      let slots = await Slot.find({ $or: [{ deviceId }, { device_id: deviceId }] }).sort({ slotId: 1, slot_number: 1 }).lean();
+      const findSlots = () =>
+        Slot.find({ $or: [{ deviceId }, { device_id: deviceId }] }).sort({ slotId: 1, slot_number: 1 }).lean();
+      let slots = await findSlots();
 
-      if (slots.length < 14) {
-        const initial = getInitial14Slots(deviceId);
-        await Slot.deleteMany({ $or: [{ deviceId }, { device_id: deviceId }] });
-        const inserted = await Slot.insertMany(initial);
-        slots = inserted.map(doc => (doc.toObject ? doc.toObject() : doc));
+      if (slots.length < SLOT_COUNT) {
+        // Only add the slot numbers that are missing; never touch existing slots.
+        const existing = new Set(slots.map(s => s.slot_number || s.slotId));
+        const ops = [];
+        for (let n = 1; n <= SLOT_COUNT; n++) {
+          if (existing.has(n)) continue;
+          const { deviceId: _d, slotId: _s, ...rest } = getEmptySlot(deviceId, n);
+          // Upsert + $setOnInsert keeps concurrent GETs (device + frontend) from colliding.
+          ops.push({
+            updateOne: {
+              filter: { deviceId, slotId: n },
+              update: { $setOnInsert: rest },
+              upsert: true
+            }
+          });
+        }
+        if (ops.length > 0) {
+          await Slot.bulkWrite(ops, { ordered: false });
+          slots = await findSlots();
+        }
       }
 
       const normalizedSlots = slots.map(s => ({
@@ -171,7 +115,7 @@ router.get('/slots/:deviceId', async (req, res) => {
   }
 });
 
-router.put('/slots/:deviceId/:slotId', async (req, res) => {
+router.put('/slots/:deviceId/:slotId', authenticateToken, async (req, res) => {
   const { deviceId, slotId } = req.params;
   const numSlotId = parseInt(slotId, 10);
   const { medName, med_name, dispenseTime, time, status, dosage } = req.body;
@@ -181,6 +125,20 @@ router.put('/slots/:deviceId/:slotId', async (req, res) => {
 
   if (isNaN(numSlotId) || numSlotId < 1 || numSlotId > 14) {
     return res.status(400).json({ success: false, error: 'slotId must be a number between 1 and 14' });
+  }
+
+  const invalid = (message) => res.status(400).json({ success: false, error: 'Validation Error', message });
+  if (finalMedName !== undefined && String(finalMedName).trim().length > MAX_MED_NAME_LENGTH) {
+    return invalid(`med_name ${MAX_MED_NAME_LENGTH} belgidan oshmasligi kerak`);
+  }
+  if (finalTime !== undefined && String(finalTime).trim() !== '' && !TIME_PATTERN.test(String(finalTime).trim())) {
+    return invalid("time HH:MM ko'rinishida bo'lsin (masalan 08:30)");
+  }
+  if (dosage !== undefined && String(dosage).trim().length > MAX_DOSAGE_LENGTH) {
+    return invalid(`dosage ${MAX_DOSAGE_LENGTH} belgidan oshmasligi kerak`);
+  }
+  if (status !== undefined && String(status).length > MAX_STATUS_LENGTH) {
+    return invalid(`status ${MAX_STATUS_LENGTH} belgidan oshmasligi kerak`);
   }
 
   try {
@@ -236,7 +194,7 @@ router.put('/slots/:deviceId/:slotId', async (req, res) => {
   }
 });
 
-router.post('/logs', async (req, res) => {
+router.post('/logs', authenticateToken, async (req, res) => {
   const { deviceId, device_id, slotId, slot_number, medName, med_name, status = 'dispensed', nurseName } = req.body;
   const targetDeviceId = deviceId || device_id;
   const numSlotId = parseInt(slotId || slot_number, 10);
@@ -275,7 +233,7 @@ router.post('/logs', async (req, res) => {
         ...logPayload
       };
       if (!memoryLogs[targetDeviceId]) {
-        memoryLogs[targetDeviceId] = getInitialLogs(targetDeviceId);
+        memoryLogs[targetDeviceId] = getInitialLogs();
       }
       memoryLogs[targetDeviceId].unshift(savedDoc);
 
@@ -307,14 +265,9 @@ router.get('/logs/:deviceId', async (req, res) => {
     let logs = [];
     if (mongoose.connection.readyState === 1) {
       logs = await Log.find({ $or: [{ deviceId }, { device_id: deviceId }] }).sort({ timestamp: -1 }).limit(50).lean();
-      if (logs.length === 0) {
-        const initial = getInitialLogs(deviceId);
-        await Log.insertMany(initial);
-        logs = await Log.find({ $or: [{ deviceId }, { device_id: deviceId }] }).sort({ timestamp: -1 }).limit(50).lean();
-      }
     } else {
       if (!memoryLogs[deviceId]) {
-        memoryLogs[deviceId] = getInitialLogs(deviceId);
+        memoryLogs[deviceId] = getInitialLogs();
       }
       logs = memoryLogs[deviceId];
     }
@@ -398,17 +351,34 @@ router.get('/patients/:deviceId', async (req, res) => {
 });
 
 // PUT /api/patients/:deviceId — Bemor ma'lumotlarini yangilash (ism, telefon, yosh, palata, kasalligi)
-router.put('/patients/:deviceId', async (req, res) => {
+router.put('/patients/:deviceId', authenticateToken, async (req, res) => {
   const { deviceId } = req.params;
   const { patientName, age, room, condition, phone, notes } = req.body;
+
+  const validationError = (message) =>
+    res.status(400).json({ success: false, error: 'Validation Error', message });
 
   const updateFields = {};
   if (patientName !== undefined) updateFields.patientName = String(patientName).trim();
   if (age !== undefined && !isNaN(Number(age))) updateFields.age = Number(age);
   if (room !== undefined) updateFields.room = String(room).trim();
   if (condition !== undefined) updateFields.condition = String(condition).trim();
-  if (phone !== undefined) updateFields.phone = String(phone).trim();
   if (notes !== undefined) updateFields.notes = String(notes).trim();
+
+  for (const [field, max] of Object.entries(PATIENT_FIELD_LIMITS)) {
+    if (updateFields[field] !== undefined && updateFields[field].length > max) {
+      return validationError(`${field} ${max} belgidan oshmasligi kerak`);
+    }
+  }
+
+  if (phone !== undefined) {
+    // Strip spaces, "-", "(" and ")" then require E.164 (+ and 8-15 digits). Empty is rejected.
+    const cleanPhone = typeof phone === 'string' ? phone.replace(/[\s\-()]/g, '') : '';
+    if (!PHONE_PATTERN.test(cleanPhone)) {
+      return validationError(PHONE_MESSAGE);
+    }
+    updateFields.phone = cleanPhone;
+  }
 
   if (Object.keys(updateFields).length === 0) {
     return res.status(400).json({
